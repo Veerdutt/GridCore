@@ -1,3 +1,5 @@
+import db.Database;
+import db.WarehouseRepository;
 import warehouse.Item;
 import warehouse.Position;
 import warehouse.Warehouse;
@@ -9,6 +11,7 @@ import routing.RouteOptimizer;
 import routing.RouteResult;
 import pathfinding.PathFinder;
 import pathfinding.PathResult;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
@@ -19,138 +22,68 @@ public class Main {
         PathFinder pathFinder = new PathFinder(warehouse);
         RouteOptimizer routeOptimizer = new RouteOptimizer(pathFinder);
 
-        List<Picker> pickers = new ArrayList<>();
-        pickers.add(new Picker("Picker-1", warehouse.getPickerInitialPosition())); // (2,0)
-        pickers.add(new Picker("Picker-2", new Position(5, 5)));
-        pickers.add(new Picker("Picker-3", new Position(8, 2)));
+        List<Picker> defaultPickers = new ArrayList<>();
+        defaultPickers.add(new Picker("Picker-1", warehouse.getPickerInitialPosition())); // (2,0)
+        defaultPickers.add(new Picker("Picker-2", new Position(5, 5)));
+        defaultPickers.add(new Picker("Picker-3", new Position(8, 2)));
 
-        PickerDispatcher dispatcher = new PickerDispatcher(pickers, pathFinder);
-        OrderManager orderManager = new OrderManager(dispatcher, routeOptimizer);
-
-        runDemo(warehouse, pathFinder, pickers, orderManager);
-
-        if (args.length > 0 && "--demo".equalsIgnoreCase(args[0])) {
-            return;
+        WarehouseRepository repository = initRepository();
+        List<Picker> pickers = defaultPickers;
+        if (repository != null) {
+            try {
+                repository.seedItems(warehouse.getAllItems().values());
+                pickers = repository.loadOrSeedPickers(defaultPickers);
+            } catch (SQLException e) {
+                System.out.println("[DB Warning] Could not load/seed warehouse data: " + e.getMessage());
+                repository = null;
+            }
         }
 
-        runInteractiveMenu(warehouse, pathFinder, pickers, orderManager);
-    }
+        PickerDispatcher dispatcher = new PickerDispatcher(pickers, pathFinder);
+        OrderManager orderManager = new OrderManager(dispatcher, routeOptimizer, repository);
+        int loadedOrders = orderManager.loadPersistedOrders(warehouse, pickers);
 
-    private static void runDemo(
-        Warehouse warehouse,
-        PathFinder pathFinder,
-        List<Picker> pickers,
-        OrderManager orderManager
-    ) {
         System.out.println("==================================================================");
         System.out.println("   VIRTUAL WAREHOUSE & MULTI-AGENT PICKER SYSTEM");
         System.out.println("==================================================================");
-
-        List<Position> pickerPositions = new ArrayList<>();
-        for (Picker p : pickers) {
-            pickerPositions.add(p.getCurrentPosition());
-        }
-        warehouse.printMapWithPickers(pickerPositions);
-
-        System.out.println("\nInitial Pickers Status:");
+        System.out.println("[DB] Loaded " + loadedOrders + " persisted order(s) and " + pickers.size() + " picker(s).");
         printPickersTable(pickers);
 
-        // BFS shortest path demo
-        Position bfsStart = new Position(2, 0);
-        Position bfsEnd = new Position(2, 6);
-        PathResult samplePath = pathFinder.findShortestPath(bfsStart, bfsEnd);
-        System.out.println("\n==================================================================");
-        System.out.println("BFS Shortest Path Demo: " + bfsStart + " -> " + bfsEnd);
-        System.out.println("==================================================================");
-        System.out.println("Reachable : " + samplePath.isReachable() + " | Distance: " + samplePath.getDistance() + " steps");
-        System.out.println("Path      : " + formatPath(samplePath.getPath()));
-        warehouse.printMapWithRoute(samplePath.getPath(), bfsStart, bfsEnd);
-
-        // Edge case checks
-        PathResult blockedCheck = pathFinder.findShortestPath(new Position(2, 0), new Position(1, 2));
-        PathResult sameCheck = pathFinder.findShortestPath(new Position(2, 0), new Position(2, 0));
-        System.out.println("\n--------------------- BFS EDGE CASE CHECKS -----------------------");
-        System.out.println("  Blocked Destination (1,2) Reachable : " + blockedCheck.isReachable());
-        System.out.println("  Same Start/Dest (2,0) Distance      : " + sameCheck.getDistance() + " steps");
-        System.out.println("------------------------------------------------------------------");
-
-        // Order 101 (5 items)
-        Order order101 = new Order("101", List.of(
-            warehouse.getItem("Milk"),
-            warehouse.getItem("Bread"),
-            warehouse.getItem("Apple"),
-            warehouse.getItem("Rice"),
-            warehouse.getItem("Juice")
-        ));
-
-        System.out.println("\n==================================================================");
-        System.out.println("Processing Task #1: Order " + order101.getOrderId());
-        System.out.println("==================================================================");
-        if (orderManager.submitOrder(order101)) {
-            printOrderRouteSummary(order101);
-            printOrderMapRoute(warehouse, order101);
-            printTimingReport(order101);
-
-            System.out.println("\n>>> SIMULATING WAREHOUSE PICKING WORKFLOW:");
-            orderManager.startPicking("101");
-            List<Item> visitOrder = order101.getPlannedRoute().getVisitingOrder();
-            for (int i = 0; i < visitOrder.size(); i++) {
-                Item item = visitOrder.get(i);
-                System.out.printf("    [Step %d/%d] Picker %s collected %s at %s.%n",
-                    i + 1,
-                    visitOrder.size(),
-                    order101.getAssignedPicker().getPickerId(),
-                    item.getName(),
-                    item.getPosition()
-                );
-            }
-            System.out.println("\n  [State Change] Order " + order101.getOrderId() + " -> " + order101.getStatus()
-                + " | Picker " + order101.getAssignedPicker().getPickerId() + " -> " + order101.getAssignedPicker().getStatus());
+        try {
+            runInteractiveMenu(warehouse, pathFinder, pickers, orderManager, repository);
+        } finally {
+            orderManager.shutdown();
         }
+    }
 
-        // Order 102 concurrent while Picker-1 is PICKING
-        Order order102 = new Order("102", List.of(
-            warehouse.getItem("Apple"),
-            warehouse.getItem("Juice")
-        ));
-        System.out.println("\n==================================================================");
-        System.out.println("Processing Task #2 (Concurrent): Order " + order102.getOrderId());
-        System.out.println("==================================================================");
-        if (orderManager.submitOrder(order102)) {
-            printOrderRouteSummary(order102);
-            printTimingReport(order102);
-            orderManager.startPicking("102");
-            System.out.println("  [State Change] Order " + order102.getOrderId() + " -> " + order102.getStatus()
-                + " | Picker " + order102.getAssignedPicker().getPickerId() + " -> " + order102.getAssignedPicker().getStatus());
+    private static WarehouseRepository initRepository() {
+        try {
+            Database db = new Database();
+            db.initSchema();
+            System.out.println("[DB] Connected to MySQL (schema ready).");
+            return new WarehouseRepository(db);
+        } catch (SQLException e) {
+            System.out.println("[DB Warning] MySQL unavailable (" + e.getMessage() + "). Running in memory-only mode.");
+            System.out.println("             Check db.properties and ensure MySQL Server is running.");
+            return null;
         }
-
-        // Complete Order 101 -> Picker becomes IDLE again
-        System.out.println("\n==================================================================");
-        System.out.println("Completing Order " + order101.getOrderId());
-        System.out.println("==================================================================");
-        Picker order101Picker = order101.getAssignedPicker();
-        orderManager.startPacking("101");
-        System.out.println("  [State Change] Picker " + order101Picker.getPickerId()
-            + " status -> " + order101.getStatus() + " order " + order101.getOrderId() + ".");
-        orderManager.completeOrder("101");
-        System.out.println("  [State Change] Order " + order101.getOrderId() + " status -> " + order101.getStatus()
-            + " | Total Completed Orders: " + orderManager.getCompletedOrders().size());
-        System.out.println("  [State Change] Picker " + order101Picker.getPickerId()
-            + " reset to " + order101Picker.getStatus()
-            + " at " + order101Picker.getCurrentPosition() + ".");
-
-        System.out.println("\nCurrent Pickers Status:");
-        printPickersTable(pickers);
     }
 
     private static void runInteractiveMenu(
         Warehouse warehouse,
         PathFinder pathFinder,
         List<Picker> pickers,
-        OrderManager orderManager
+        OrderManager orderManager,
+        WarehouseRepository repository
     ) {
         try (Scanner scanner = new Scanner(System.in)) {
-            int nextOrderNum = 103;
+            int nextOrderNum = 101;
+            if (repository != null) {
+                try {
+                    nextOrderNum = repository.getNextNumericOrderId(101);
+                } catch (SQLException ignored) {
+                }
+            }
 
             while (true) {
                 System.out.println("\n==================================================================");
@@ -161,6 +94,7 @@ public class Main {
                 System.out.println("  3. Find BFS Shortest Path");
                 System.out.println("  4. Create & Dispatch New Order");
                 System.out.println("  5. Advance Order State (Pick / Pack / Complete)");
+                System.out.println("  6. View Persisted Orders (MySQL)");
                 System.out.println("  0. Exit");
                 System.out.println("------------------------------------------------------------------");
                 System.out.print("Choose option: ");
@@ -245,6 +179,17 @@ public class Main {
                             System.out.println("Unknown action.");
                         }
                         printPickersTable(pickers);
+                        break;
+                    case "6":
+                        if (repository == null) {
+                            System.out.println("[DB] Not connected to MySQL.");
+                        } else {
+                            try {
+                                repository.printOrderHistory();
+                            } catch (SQLException e) {
+                                System.out.println("[DB Error] " + e.getMessage());
+                            }
+                        }
                         break;
                     default:
                         System.out.println("Invalid option.");
