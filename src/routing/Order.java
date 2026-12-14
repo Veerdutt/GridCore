@@ -9,9 +9,9 @@ import java.util.List;
 public class Order {
     private final String orderId;
     private final List<Item> items;
-    private Picker assignedPicker;
-    private OrderStatus status;
-    private RouteResult plannedRoute;
+    private volatile Picker assignedPicker;
+    private volatile OrderStatus status;
+    private volatile RouteResult plannedRoute;
 
     public Order(String orderId, List<Item> items) {
         this.orderId = orderId;
