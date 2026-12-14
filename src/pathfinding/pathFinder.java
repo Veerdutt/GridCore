@@ -33,7 +33,7 @@ public class PathFinder {
             return new PathResult(true, 0, List.of(start));
         }
 
-        boolean[][] visited = new boolean[warehouse.ROWS][warehouse.COLS];
+        boolean[][] visited = new boolean[Warehouse.ROWS][Warehouse.COLS];
         Queue<Node> queue = new LinkedList<>();
 
         visited[start.row][start.col] = true;
