@@ -5,9 +5,9 @@ import routing.Order;
 
 public class Picker {
     private final String pickerId;
-    private Position currentPosition;
-    private PickerStatus status;
-    private Order assignedOrder;
+    private volatile Position currentPosition;
+    private volatile PickerStatus status;
+    private volatile Order assignedOrder;
 
     public Picker(String pickerId, Position initialPosition) {
         this.pickerId = pickerId;
