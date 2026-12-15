@@ -257,8 +257,8 @@ public class Main {
     }
 
     private static void printOrderMapRoute(Warehouse warehouse, Order order) {
-        Position startPos = order.getAssignedPicker().getCurrentPosition();
         List<Position> fullRoute = order.getPlannedRoute().getFullRoute();
+        Position startPos = fullRoute.isEmpty() ? order.getAssignedPicker().getCurrentPosition() : fullRoute.get(0);
         Position endPos = fullRoute.isEmpty() ? startPos : fullRoute.get(fullRoute.size() - 1);
         warehouse.printMapWithRoute(fullRoute, startPos, endPos);
     }

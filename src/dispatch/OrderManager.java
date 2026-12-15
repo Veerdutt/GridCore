@@ -10,19 +10,19 @@ import routing.RouteResult;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-public class OrderManager {
+public final class OrderManager {
+    private static final int WORKER_COUNT = 3;
+
     private final PickerDispatcher dispatcher;
     private final RouteOptimizer routeOptimizer;
     private final WarehouseRepository repository;
     private final Map<String, Order> activeOrders;
     private final List<Order> completedOrders;
-    private final ExecutorService executor;
+    private final WorkerManager workerManager;
 
     public OrderManager(PickerDispatcher dispatcher, RouteOptimizer routeOptimizer) {
         this(dispatcher, routeOptimizer, null);
@@ -32,12 +32,12 @@ public class OrderManager {
         this.dispatcher = dispatcher;
         this.routeOptimizer = routeOptimizer;
         this.repository = repository;
-        this.activeOrders = new ConcurrentHashMap<>();
-        this.completedOrders = Collections.synchronizedList(new ArrayList<>());
-        this.executor = Executors.newFixedThreadPool(3);
+        this.activeOrders = new HashMap<>();
+        this.completedOrders = new ArrayList<>();
+        this.workerManager = new WorkerManager(WORKER_COUNT, this);
     }
 
-    public int loadPersistedOrders(Warehouse warehouse, List<Picker> pickers) {
+    public synchronized int loadPersistedOrders(Warehouse warehouse, List<Picker> pickers) {
         if (repository == null) {
             return 0;
         }
@@ -78,7 +78,7 @@ public class OrderManager {
         selected.setAssignedOrder(order);
         activeOrders.put(order.getOrderId(), order);
         persistOrderAndPicker(order, selected, true);
-        executor.submit(() -> processOrderAsync(order.getOrderId(), selected.getPickerId()));
+        workerManager.submit(order);
         return true;
     }
 
@@ -142,27 +142,12 @@ public class OrderManager {
         persistOrderAndPicker(order, picker, false);
     }
 
-    public List<Order> getCompletedOrders() {
-        synchronized (completedOrders) {
-            return Collections.unmodifiableList(new ArrayList<>(completedOrders));
-        }
+    public synchronized List<Order> getCompletedOrders() {
+        return Collections.unmodifiableList(new ArrayList<>(completedOrders));
     }
 
     public void shutdown() {
-        executor.shutdownNow();
-    }
-
-    private void processOrderAsync(String orderId, String pickerId) {
-        try {
-            startPicking(orderId);
-            Thread.sleep(2000);
-            startPacking(orderId);
-            Thread.sleep(1000);
-            completeOrder(orderId);
-            System.out.println("\n[Worker] Order " + orderId + " completed by " + pickerId + " (picker is now IDLE).");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        workerManager.shutdownAll();
     }
 
     private void persistOrderAndPicker(Order order, Picker picker, boolean isNewOrder) {
